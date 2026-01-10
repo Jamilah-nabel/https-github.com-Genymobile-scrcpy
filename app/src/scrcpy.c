@@ -26,6 +26,7 @@
 #include "recorder.h"
 #include "screen.h"
 #include "server.h"
+#include "client_audio.h"
 #include "uhid/gamepad_uhid.h"
 #include "uhid/keyboard_uhid.h"
 #include "uhid/mouse_uhid.h"
@@ -61,6 +62,8 @@ struct scrcpy {
 #endif
     struct sc_controller controller;
     struct sc_file_pusher file_pusher;
+    struct sc_microphone_params microphone_params;
+    sc_thread microphone_thread;
 #ifdef HAVE_USB
     struct sc_usb usb;
     struct sc_aoa aoa;
@@ -448,6 +451,7 @@ scrcpy(struct scrcpy_options *options) {
         .display_ime_policy = options->display_ime_policy,
         .video = options->video,
         .audio = options->audio,
+        .client_audio = options->client_audio_source != NULL,
         .audio_dup = options->audio_dup,
         .show_touches = options->show_touches,
         .stay_awake = options->stay_awake,
@@ -885,6 +889,18 @@ aoa_complete:
         audio_demuxer_started = true;
     }
 
+    bool microphone_started = false;
+    if (options->client_audio_source) {
+        s->microphone_params.socket = s->server.client_mic_socket;
+        s->microphone_params.audio_source = options->client_audio_source;
+
+        bool ok = sc_thread_create(&s->microphone_thread, sc_microphone_run, "scrcpy-clnt-mic", &s->microphone_params);
+        if (!ok) {
+            goto end;
+        }
+        microphone_started = true;
+    }
+
     // If the device screen is to be turned off, send the control message after
     // everything is set up
     if (options->control && options->turn_screen_off) {
@@ -1011,6 +1027,10 @@ end:
 
     if (audio_demuxer_started) {
         sc_demuxer_join(&s->audio_demuxer);
+    }
+
+    if (microphone_started) {
+        sc_thread_join(&s->microphone_thread, NULL);
     }
 
 #ifdef HAVE_V4L2
